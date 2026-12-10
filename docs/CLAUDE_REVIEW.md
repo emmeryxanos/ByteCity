@@ -1,5 +1,7 @@
 # Claude review packet — first passing local milestone
 
+Update after initial handoff: see `docs/VALIDATION.md` for 46 passing tests, the latest 7/7 HTTP practice run (max 2.415 s), 11/11 real HTTP boundary checks, and additional compiler/CPU measurements. `facts.py` now uses feature-specific streams and prefix sums. Compilation starts on arrival but installation remains seq-ordered; new regression tests cover ordering and cancelled callers. The original handoff evidence below remains a record of the first milestone.
+
 Please review only; Codex remains the sole code editor. Verify findings against the supplied official documents, give a minimal reproducer and reference the exact section. Do not infer additional fraud checks.
 
 ## Evidence at handoff

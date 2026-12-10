@@ -140,6 +140,44 @@ class FeatureTests(unittest.TestCase):
     def test_no_unknown_event_keyword(self):
         e=event(2,extra=7)
         self.assertIsNone(Facts(self.s,e).read('event.extra'))
+    def test_card_windows_max_and_small_filter(self):
+        for seq,seconds,amount in [(1,0,50),(2,600,150),(3,900,100)]:
+            self.s.history.add(event(seq,'CARD_TXN',seconds=seconds,amount=amount))
+        f=Facts(self.s,event(4,'CARD_TXN',seconds=1200,amount=900))
+        expected={'f.card_cnt_5m':1,'f.card_count_10m':2,'f.card_txn_15m':2,'f.card_30m':3,
+                  'f.card_max_120m':900,'f.card_max_30m':150,'f.small_card_10m':1}
+        for name,value in expected.items():self.assertEqual(f.read(name),value,name)
+    def test_cash_and_bill_features(self):
+        self.s.history.add(event(1,'MFS_CASHOUT',seconds=0,agent_id='one',amount=20))
+        self.s.history.add(event(2,'MFS_CASHOUT',seconds=100,agent_id='two',amount=40))
+        self.s.history.add(event(3,'BILL_PAY',seconds=200,amount=10))
+        f=Facts(self.s,event(4,'MFS_CASHOUT',seconds=300,agent_id='two',amount=80))
+        for name,value in {'f.cash_count_60m':2,'f.cash_max_45m':40,'f.cashouts_10m':2,'f.agents_90m':2,'f.bills_20m':1}.items():self.assertEqual(f.read(name),value,name)
+    def test_distinct_senders_current_inclusion(self):
+        self.s.history.add(event(1,'TRANSFER',seconds=0,account_id='A'))
+        self.s.history.add(event(2,'TRANSFER',seconds=100,account_id='C'))
+        f=Facts(self.s,event(3,'TRANSFER',seconds=200,account_id='D'))
+        for name,value in {'f.cp_senders_30m':3,'f.senders_15m':3,'f.senders_to_cp_60m':3,'f.payers_60m':2}.items():self.assertEqual(f.read(name),value,name)
+    def test_device_customer_features(self):
+        a=event(1,'LOGIN',seconds=0,success=False,amount=7);self.s.history.add(a)
+        b=event(2,'LOGIN',seconds=60,success=True,device_id='Other');self.s.history.add(b)
+        c=event(3,'TRANSFER',seconds=120,amount=10000);self.s.history.add(c)
+        d=event(4,'LOGIN',seconds=180,success=False);d['customer']['id']='Else';self.s.history.add(d)
+        f=Facts(self.s,event(5,'TRANSFER',seconds=240))
+        expected={'f.dev_fail_30m':2,'f.dev_big_60m':1,'f.dev_people_60m':2,'f.devices_60m':2,
+                  'f.failed_25m':1,'f.cust_amt_60m':10007,'f.mins_since_login':3,'f.mins_since_fail':4}
+        for n in (20,30,45,60):expected[f'f.failed_logins_{n}m']=1
+        for name,value in expected.items():self.assertEqual(f.read(name),value,name)
+    def test_last_values_and_since_types(self):
+        self.s.history.add(event(1,'PASSWORD_RESET',seconds=0,method='CALL_CENTER'))
+        self.s.history.add(event(2,'DEVICE_CHANGE',seconds=60,new_device_id='next'))
+        self.s.history.add(event(3,'TRANSFER',seconds=120,memo='first',amount=10))
+        self.s.history.add(event(4,'MFS_CASHOUT',seconds=180,memo='last',amount=20))
+        f=Facts(self.s,event(5,'TRANSFER',seconds=240))
+        expected={'f.last_memo':'first','f.last_out_memo':'last','f.last_reset_method':'CALL_CENTER',
+                  'f.new_device':'next','f.mins_since_reset':4,'f.mins_since_device_change':3,'f.mins_since_out':1,
+                  'f.out_new_sum_90m':10,'f.out_cnt_60m':2}
+        for name,value in expected.items():self.assertEqual(f.read(name),value,name)
     def test_random_independent_full_scan_oracle(self):
         rng=random.Random(73219);history=[]
         # Oracle scans raw events from scratch and does not use production indices,
@@ -245,5 +283,23 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         await self.post(event(3,'ANALYST_VERDICT',ref_seq=2,verdict='FRAUD'))
         s=self.app.state.service.sessions['S'];self.assertEqual(s.balances,{'A':90,'B':10})
         self.assertTrue(Facts(s,event(4,'TRANSFER')).read('counterparty.confirmed_fraud'))
+    async def test_translation_finishing_early_installs_in_seq_order(self):
+        began=asyncio.Event()
+        class Delayed(EmptyCompiler):
+            async def compile(self,source):
+                if source['version']=='new':began.set();await asyncio.sleep(.01)
+                return await super().compile(source)
+        service=Service(Delayed());await service.deliver(start(gap=200))
+        update=event(3,'RULES_UPDATE',rules={'version':'new','default':{'decision':'DECLINE','reason':'CARD_TESTING'},'rules':[]})
+        task=asyncio.create_task(service.deliver(update))
+        await began.wait();await asyncio.sleep(.02)
+        before=await service.deliver(event(2));self.assertEqual(before[1]['decision'],'APPROVE')
+        await task;after=await service.deliver(event(4));self.assertEqual(after[1]['decision'],'DECLINE')
+    async def test_cancelled_delivery_does_not_cancel_processing(self):
+        service=Service(EmptyCompiler());await service.deliver(start(gap=200))
+        task=asyncio.create_task(service.deliver(event(3)));await asyncio.sleep(.005);task.cancel()
+        with self.assertRaises(asyncio.CancelledError):await task
+        await service.deliver(event(2));result=await service.deliver(event(3))
+        self.assertEqual(result[1]['balance_after'],80)
 
 if __name__=='__main__':unittest.main()

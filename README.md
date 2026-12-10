@@ -24,6 +24,9 @@ Endpoints: `GET /health` returns `{"status":"ok"}`; `POST /decide` accepts an ev
 python -m unittest discover -v
 python -m scripts.practice http://127.0.0.1:8000 --output evidence/practice-local.json
 python -m scripts.benchmark_compiler
+python -m scripts.smoke http://127.0.0.1:8000 --output evidence/smoke-local.json
+python -m scripts.stress
+python -m scripts.check_translations
 ```
 
 The practice replay uses all seven official deliveries, including concurrent seq4-before-seq3 delivery. It compares status and all scored fields/types/order, requires an explanation, and ignores explanation wording because PS 8.2 says it is not scored.
@@ -34,15 +37,15 @@ Python integers retain precision above 32/53 bits. FastAPI receives raw bodies; 
 
 One asynchronous actor processes each session in seq order. It retains original payloads and responses, shares pending duplicate futures, and waits for missing sequences with a monotonic timer. Ledger changes and history insertion happen in that single actor. Separate sessions may wait/compile concurrently. Each account's available balance equals opening balance + credits - approved debits - open/captured reservations + released reservations. INTERNAL transfer credits occur only on approval/capture.
 
-History indexes use account, customer, card, device and payee keys. Features binary-search inclusive time windows and scan the matching events. For H retained events and F distinct facts, worst-case evaluation is O(F*H + R log R + C), with R enabled rules and C condition nodes, plus O(H + cached response/payload sizes + compiled rule sizes) memory per session. In practice windows and keys narrow scans. No official H/R/body/integer maxima are supplied. Benchmarks cannot certify an unpublished upper bound.
+History indexes retain feature-qualified streams keyed by account, customer, card, device or payee. Counts and sums use binary search and prefix totals; latest/since use the last qualifying entry. Maxima and distinct counts scan only their qualified windows. For H retained events and F distinct facts, worst-case evaluation remains O(F*H + R log R + C), with R enabled rules and C condition nodes, but count/sum/latest queries cost O(log H). History insertion is O(F), and indexed history memory is O(F*H); F is the fixed 49-feature table. Cached responses/payloads and rule trees add their own retained sizes. No official H/R/body/integer maxima are supplied. Benchmarks cannot certify an unpublished upper bound.
 
-English rules are compiled once per unique ruleset using Gemini, structurally validated, then evaluated deterministically. Translation correctness and API latency/quota remain material risks; successful practice translation does not prove unseen wording. Failed translation produces the specified 422 and preserves prior rules/default semantics. There is no heuristic fraud scoring or hard-coded practice response.
+English rules are compiled once per unique ruleset using Gemini, structurally validated, then evaluated deterministically. Pure compilation can start on arrival while a gap is pending, but rules are installed only at that sequence's turn. Translation correctness and API latency/quota remain material risks; successful practice translation does not prove unseen wording. Failed translation produces the specified 422 and preserves prior rules/default semantics. There is no heuristic fraud scoring or hard-coded practice response.
 
 No disk/database persistence is required by the supplied contract. Run **exactly one worker and one replica**. A restart loses sessions; do not restart during evaluation. Do not deploy with autoscaling across processes, development reload, or a host that shuts down an active session. Hosting is not yet selected or verified.
 
 ## Submission
 
-Public URL, GitHub URL and deployed SHA are pending. The local implementation is not a submitted release. The user requires no source/deployment changes after 10 December 22:00 Asia/Dhaka and uptime through 14 December 22:00. Do not enable automatic deployments or mutable image tags after freeze. Repository visibility changes require the team leader's explicit authorization.
+Target GitHub repository: https://github.com/emmeryxanos/ByteCity. Public API URL and deployed SHA are pending. The local implementation is not a submitted release. The user requires no source/deployment changes after 10 December 22:00 Asia/Dhaka and uptime through 14 December 22:00. Do not enable automatic deployments or mutable image tags after freeze. Repository visibility changes require the team leader's explicit authorization.
 
 ## Credits and AI disclosure
 

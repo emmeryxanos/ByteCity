@@ -68,6 +68,10 @@ class Compiler:
         self.cache={}
         self.inflight={}
         self.prompt=system_prompt()
+        self.client=None
+
+    async def close(self):
+        if self.client is not None: await self.client.aclose()
 
     async def compile(self,source):
         if not any(r['enabled'] for r in source['rules']):
@@ -95,15 +99,15 @@ class Compiler:
         if '2.5-flash' in self.model and 'lite' not in self.model: payload['generationConfig']['thinkingConfig']={'thinkingBudget':0}
         try:
             async with asyncio.timeout(6.5):
-                async with httpx.AsyncClient(timeout=6.3) as client:
-                    response=await client.post(f'https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent',
-                        headers={'x-goog-api-key':self.key},json=payload)
-                    if response.status_code!=200:
-                        raise CompilationFailed(f'HTTP {response.status_code}')
-                    candidate=response.json()['candidates'][0]
-                    text=''.join(p.get('text','') for p in candidate['content']['parts'] if not p.get('thought'))
-                    if candidate.get('finishReason')!='STOP': raise CompilationFailed('incomplete translation')
-                    return validate_translation(source,json.loads(text))
+                if self.client is None: self.client=httpx.AsyncClient(timeout=6.3)
+                response=await self.client.post(f'https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent',
+                    headers={'x-goog-api-key':self.key},json=payload)
+                if response.status_code!=200:
+                    raise CompilationFailed(f'HTTP {response.status_code}')
+                candidate=response.json()['candidates'][0]
+                text=''.join(p.get('text','') for p in candidate['content']['parts'] if not p.get('thought'))
+                if candidate.get('finishReason')!='STOP': raise CompilationFailed('incomplete translation')
+                return validate_translation(source,json.loads(text))
         except CompilationFailed: raise
         except (httpx.HTTPError,TimeoutError,ValueError,KeyError,IndexError,TypeError) as exc:
             # Do not log raw HTTP exceptions: URLs/headers may contain credentials.

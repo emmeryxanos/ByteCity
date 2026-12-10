@@ -12,6 +12,8 @@ def get(obj,path):
 
 def typed(value):
     # Prevent Python's True == 1 from merging different JSON types.
+    if isinstance(value,dict): return ('dict',tuple(sorted((k,typed(v)) for k,v in value.items())))
+    if isinstance(value,list): return ('list',tuple(typed(v) for v in value))
     return (type(value).__name__,value)
 
 EVENT_PATHS = set('''type amount account_id customer.id customer.segment customer.age_band
@@ -68,17 +70,23 @@ feature('tr_max_60m','account_id','TRANSFER',60,False,'max')
 class History:
     def __init__(self):
         self.events={}
-        self.indices={key:defaultdict(lambda:([],[])) for key in KEYS}
+        # Store feature-qualified streams, so count/sum/last queries do not rescan
+        # unrelated events. The table is fixed; updates see the full prior night.
+        self.indices={name:defaultdict(lambda:([],[],[0])) for name in FEATURES}
         self.beneficiaries={}
 
     def add(self,event):
         self.events[event['seq']]=event
         t=timestamp(event['ts']).timestamp()
-        for key in KEYS:
-            value=get(event,key)
-            if value is not None:
-                times,events=self.indices[key][typed(value)]
-                times.append(t);events.append(event)
+        for name,(key,types,window,include,agg,path,where) in FEATURES.items():
+            group=get(event,key)
+            if group is None or event['type'] not in types or (where is not None and not where(event)):continue
+            times,values,prefix=self.indices[name][typed(group)]
+            times.append(t)
+            value=get(event,path)
+            if agg=='sum': prefix.append(prefix[-1]+(value if type(value) is int else 0))
+            elif agg=='distinct': values.append(typed(value) if value is not None else None)
+            elif agg in {'max','last'}: values.append(value)
         if event['type']=='BENEFICIARY_ADD':
             self.beneficiaries[(event['customer']['id'],event['beneficiary']['account_id'])]=t
 
@@ -86,22 +94,23 @@ class History:
         key,types,window,include,agg,value,where=FEATURES[name]
         group=get(event,key)
         if group is None: return None
-        times,events=self.indices[key].get(typed(group),([],[]))
+        times,values,prefix=self.indices[name].get(typed(group),([],[],[0]))
         low=bisect_left(times,t-window*60) if window is not None else 0
         high=bisect_right(times,t)
-        def qualifies(e): return e['type'] in types and (where is None or where(e))
         if agg in {'last','since'}:
-            for i in range(high-1,low-1,-1):
-                if qualifies(events[i]):
-                    return int((t-times[i])//60) if agg=='since' else get(events[i],value)
-            return None
-        selected=[events[i] for i in range(low,high) if qualifies(events[i])]
-        if include and qualifies(event): selected.append(event)
-        if agg=='count': return len(selected)
-        values=[get(e,value) for e in selected if get(e,value) is not None]
-        if agg=='distinct': return len({typed(v) for v in values})
-        numeric=[v for v in values if type(v) is int]
-        if agg=='sum': return sum(numeric)
+            if high<=low:return None
+            return int((t-times[high-1])//60) if agg=='since' else values[high-1]
+        current=include and event['type'] in types and (where is None or where(event))
+        if agg=='count': return high-low+int(current)
+        current_value=get(event,value) if current else None
+        if agg=='sum': return prefix[high]-prefix[low]+(current_value if type(current_value) is int else 0)
+        selected=values[low:high]
+        if agg=='distinct':
+            unique=set(selected);unique.discard(None)
+            if current_value is not None:unique.add(typed(current_value))
+            return len(unique)
+        numeric=[v for v in selected if type(v) is int]
+        if type(current_value) is int:numeric.append(current_value)
         return max(numeric,default=None)
 
 class Facts:

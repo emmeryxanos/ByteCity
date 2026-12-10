@@ -19,6 +19,7 @@ class Pending:
     fingerprint:str
     future:asyncio.Future
     arrival:float
+    translation:asyncio.Task|None=None
 
 class Session:
     def __init__(self,config,compiler):
@@ -45,6 +46,11 @@ class Session:
         if seq<self.next_seq: raise Invalid('STALE_SEQ',409)
         loop=asyncio.get_running_loop()
         pending=Pending(event,fingerprint,loop.create_future(),loop.time())
+        if event['type'] in {'SESSION_START','RULES_UPDATE'}:
+            source=event['config']['rules'] if event['type']=='SESSION_START' else event['rules']
+            # Translation is pure. Start on arrival, but install only at seq's turn.
+            # This overlaps gap waiting without changing which rules govern events.
+            pending.translation=asyncio.create_task(self.compiler.compile(source))
         self.pending[seq]=pending
         self.changed.set()
         if self.worker is None or self.worker.done(): self.worker=asyncio.create_task(self._drain())
@@ -67,7 +73,7 @@ class Session:
                 self.next_seq=min(self.pending)
             pending=self.pending[self.next_seq]
             try:
-                result=await self.process(pending.event)
+                result=await self.process(pending.event,pending.translation)
             except Exception as exc:
                 log.exception('Unexpected engine failure at seq %s',self.next_seq)
                 # Fail closed at implementation boundary, never cache a fake success.
@@ -80,11 +86,11 @@ class Session:
             self.next_seq+=1
             pending.future.set_result(result)
 
-    async def process(self,event):
+    async def process(self,event,translation=None):
         kind=event['type']
         if kind in {'SESSION_START','RULES_UPDATE'}:
             source=event['config']['rules'] if kind=='SESSION_START' else event['rules']
-            try: self.rules=await self.compiler.compile(source)
+            try: self.rules=await asyncio.shield(translation) if translation is not None else await self.compiler.compile(source)
             except CompilationFailed as exc:
                 log.warning('Rule compilation failed (%s)',str(exc))
                 return 422,{'error':'COMPILATION_FAILED'}

@@ -38,5 +38,5 @@ No maximum session count, events per night, accounts, rules, rule-text size, int
 - PS p4 references **Night Watch Participant Guidelines**; file is not in the supplied folder or Downloads search. Submission form, organizer GitHub account, video format/length and additional clarifications remain unverified.
 - RB 3.1 p5: public HTTPS base URL, GitHub URL, deployed commit hash, README setup/stack/AI disclosures. PS 13 p15 additionally requires explanation video.
 - PS 4/12 pp6/15 says uptime through Dec 12 22:00; RB p5 says unchanged through Dec 14 22:00. User requires the longer period; retain it.
-- User requires no commits/deployments after Dec 10 22:00 Asia/Dhaka, private during round and visibility change by 22:05 only with explicit authorization. The claimed announcement for that exact visibility window is not yet supplied.
+- User requires no commits/deployments after Dec 10 22:00 Asia/Dhaka. The earlier private-during-round preference was explicitly overridden on Dec 10: the user directed that emmeryxanos/ByteCity stay public and authorized the push. No visibility change is planned. The claimed announcement for the earlier exact visibility window is not supplied.
 - RB p8 presentation timings apply to onsite Mission 02, not the preliminary video.
