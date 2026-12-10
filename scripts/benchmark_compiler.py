@@ -9,7 +9,7 @@ async def main():
     sources=[fixture['deliveries'][0]['event']['config']['rules'],fixture['deliveries'][4]['event']['rules']]
     reports=[]
     for model in ['gemini-3.5-flash-lite','gemini-3.5-flash','gemini-3.8-flash']:
-        compiler=Compiler();compiler.model=model
+        compiler=Compiler();compiler.model=model;compiler.anthropic_key='';compiler.openai_key=''
         for source in sources:
             start=time.perf_counter()
             try: result=await compiler.compile(source);error=None

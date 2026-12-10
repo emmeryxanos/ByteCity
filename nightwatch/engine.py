@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from .compiler import CompilationFailed
 from .facts import Facts,History
 from .rules import run
-from .validation import IN,MONEY,Invalid,validate_accounts,timestamp
+from .validation import IN,MONEY,Invalid,event_fields,validate_accounts,timestamp
 
 log=logging.getLogger('nightwatch')
 
@@ -34,7 +34,10 @@ class Session:
     async def deliver(self,event):
         validate_accounts(event,self.accounts)
         seq=event['seq']
-        fingerprint=json.dumps(event,sort_keys=True,separators=(',',':'),ensure_ascii=False)
+        # Identity = the defined fields minus received_at: PS 7.2 says received_at is network
+        # delay (never used by the pipeline) and unlisted fields are to be ignored.
+        identity={k:v for k,v in event_fields(event).items() if k!='received_at'}
+        fingerprint=json.dumps(identity,sort_keys=True,separators=(',',':'),ensure_ascii=False)
         if seq in self.saved:
             original,result=self.saved[seq]
             if fingerprint!=original: raise Invalid('PAYLOAD_MISMATCH',409)
@@ -45,7 +48,7 @@ class Session:
             return await asyncio.shield(pending.future)
         if seq<self.next_seq: raise Invalid('STALE_SEQ',409)
         loop=asyncio.get_running_loop()
-        pending=Pending(event,fingerprint,loop.create_future(),loop.time())
+        pending=Pending(event_fields(event),fingerprint,loop.create_future(),loop.time())
         if event['type'] in {'SESSION_START','RULES_UPDATE'}:
             source=event['config']['rules'] if event['type']=='SESSION_START' else event['rules']
             # Translation is pure. Start on arrival, but install only at seq's turn.
@@ -79,7 +82,9 @@ class Session:
                 # Fail closed at implementation boundary, never cache a fake success.
                 pending.future.set_exception(exc)
                 del self.pending[self.next_seq]
-                return
+                # Give the slot up rather than stall every later event of the night.
+                self.next_seq+=1
+                continue
             self.saved[self.next_seq]=(pending.fingerprint,result)
             self.history.add(pending.event)
             del self.pending[self.next_seq]

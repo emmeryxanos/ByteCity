@@ -6,6 +6,8 @@ from datetime import datetime, date
 OUT = {'TRANSFER', 'MFS_CASHOUT', 'CARD_TXN', 'BILL_PAY'}
 IN = {'SALARY_CREDIT', 'REMITTANCE_IN'}
 MONEY = OUT | IN
+ENVELOPE = ('session_id', 'seq', 'type', 'ts', 'received_at')
+MEMO_TYPES = {'TRANSFER', 'MFS_CASHOUT'}
 FIELDS = {
     'SESSION_START': 'config', 'SESSION_END': '', 'RULES_UPDATE': 'rules',
     'ANALYST_VERDICT': 'ref_seq verdict', 'SIM_SWAP': 'customer',
@@ -88,10 +90,10 @@ def required(obj, key, nullable=False):
             except ValueError: raise Invalid('INVALID_FIELD') from None
 
 def validate(event):
-    for field in ('session_id','seq','type','ts','received_at'): required(event,field)
+    for field in ENVELOPE: required(event,field)
     if event['type'] not in FIELDS: raise Invalid('UNKNOWN_TYPE')
     for field in FIELDS[event['type']].split(): required(event,field)
-    if event['type'] in {'TRANSFER','MFS_CASHOUT'} and event.get('memo') is not None:
+    if event['type'] in MEMO_TYPES and event.get('memo') is not None:
         required(event,'memo')
     if timestamp(event['received_at']) < timestamp(event['ts']): raise Invalid('INVALID_FIELD')
     if event['type']=='SESSION_START':
@@ -99,6 +101,14 @@ def validate(event):
         c=event['config']
         if timestamp(c['night_end']) < timestamp(c['night_start']): raise Invalid('INVALID_FIELD')
     return event
+
+def event_fields(event):
+    """Keep fields defined for this event type, independently of duplicate identity."""
+    kind = event['type']
+    payload = {field: event[field] for field in (*ENVELOPE, *FIELDS[kind].split())}
+    if kind in MEMO_TYPES and 'memo' in event:
+        payload['memo'] = event['memo']
+    return payload
 
 def validate_accounts(event, accounts):
     if event['type'] not in MONEY: return

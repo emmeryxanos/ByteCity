@@ -221,6 +221,40 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         bad=copy.deepcopy(e);bad['amount']=11
         self.assertEqual(((await self.post(bad)).status_code,(await self.post(bad)).json()),(409,{'error':'PAYLOAD_MISMATCH'}))
         self.assertEqual((await self.post(event(3))).json()['balance_after'],80)
+
+    async def test_duplicate_with_new_received_at_or_extra_field_replays(self):
+        await self.post(start());e=event(2);r=await self.post(e)
+        later=copy.deepcopy(e);later['received_at']='2026-12-10T23:59:59+06:00';later['trace']='x'
+        again=await self.post(later)
+        self.assertEqual((again.status_code,again.json()),(200,r.json()))
+        self.assertEqual((await self.post(event(3))).json()['balance_after'],80)
+
+    async def test_duplicate_replays_first_result_after_rules_change(self):
+        await self.post(start())
+        payment = event(2)
+        first = await self.post(payment)
+        update = {'version':'new','default':{'decision':'DECLINE','reason':'CARD_TESTING'},'rules':[]}
+        await self.post(event(3,'RULES_UPDATE',rules=update))
+        later = await self.post(event(4))
+        self.assertEqual((later.json()['decision'], later.json()['balance_after']), ('DECLINE', 90))
+        duplicate = await self.post(payment)
+        self.assertEqual((duplicate.status_code, duplicate.content), (first.status_code, first.content))
+        session = self.app.state.service.sessions['S']
+        self.assertEqual(Facts(session,event(5)).read('f.out_count_10m'), 2)
+
+    async def test_extra_fields_do_not_feed_rules_or_history(self):
+        await self.post(start(balance=20000))
+        await self.post(event(2,'LOGIN',amount=999))
+        await self.post(event(3,'MFS_CASHOUT',device_id='D',amount=10000))
+        session = self.app.state.service.sessions['S']
+        session.rules['rules'] = [rule({'any':[
+            {'fact':'f.cust_amt_60m','op':'gt','value':0},
+            {'fact':'f.dev_big_60m','op':'gt','value':0},
+            {'fact':'event.card_id','op':'eq','value':'extra'},
+        ]})]
+        response = (await self.post(event(4,'TRANSFER',card_id='extra'))).json()
+        self.assertEqual(response['decision'], 'APPROVE')
+        self.assertEqual(response['facts'], {'f.cust_amt_60m':0,'f.dev_big_60m':0})
     async def test_out_of_order_pending_duplicate(self):
         await self.post(start(gap=200));e=event(3)
         a=asyncio.create_task(self.post(e));b=asyncio.create_task(self.post(e))
@@ -275,6 +309,30 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         await self.post(start());await self.post(start('T',balance=1000));r=await self.post(event(2))
         await self.post(event(3,'SESSION_END'));self.assertEqual((await self.post(event(2))).json(),r.json())
         self.assertEqual((await self.post(event(2,sid='T'))).json()['balance_after'],990)
+
+    async def test_slow_compilation_does_not_block_another_night(self):
+        began = asyncio.Event()
+        release = asyncio.Event()
+
+        class SlowCompiler(EmptyCompiler):
+            async def compile(self, source):
+                if source['version'] == 'slow':
+                    began.set()
+                    await release.wait()
+                return await super().compile(source)
+
+        service = Service(SlowCompiler())
+        slow_night = start('slow')
+        slow_night['config']['rules']['version'] = 'slow'
+        pending = asyncio.create_task(service.deliver(slow_night))
+        try:
+            await asyncio.wait_for(began.wait(), 1)
+            await asyncio.wait_for(service.deliver(start('fast')), 1)
+            status, payment = await asyncio.wait_for(service.deliver(event(2,sid='fast')), 1)
+            self.assertEqual((status, payment['balance_after']), (200, 90))
+        finally:
+            release.set()
+            await pending
     async def test_large_json_integer_serialization(self):
         await self.post(start(balance=2**80));r=await self.post(event(2,amount=2**60))
         self.assertEqual(r.json()['balance_after'],2**80-2**60);self.assertIs(type(r.json()['balance_after']),int)
