@@ -51,9 +51,11 @@ def run(ruleset,facts):
             if rule['stop']: break
     if not matched:
         return ruleset['default']['decision'],[ruleset['default']['reason']],[],False,exposed
-    # SPEC GAP: precedence and reason deduplication await official clarification.
+    # Organizer clarification (10 Dec): strictest decision wins, DECLINE > HOLD > APPROVE;
+    # reason_codes come only from matched rules whose decision is that winning decision,
+    # in evaluation order, without repeats.
     ranks={'APPROVE':0,'HOLD':1,'DECLINE':2}
     decision=max((r['then']['decision'] for r in matched),key=ranks.get)
-    reasons=list(dict.fromkeys(r['then']['reason'] for r in matched))
+    reasons=list(dict.fromkeys(r['then']['reason'] for r in matched if r['then']['decision']==decision))
     freeze=any(r['then']['decision']=='DECLINE' and r['then'].get('freeze',False) for r in matched)
     return decision,reasons,[r['id'] for r in matched],freeze,exposed

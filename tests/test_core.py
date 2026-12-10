@@ -75,6 +75,19 @@ class ComparisonTests(unittest.TestCase):
         facts=SimpleNamespace(read=lambda _:1)
         result=run({'rules':rows,'default':{'decision':'APPROVE','reason':'NONE'}},facts)
         self.assertEqual(result[2],['a']);self.assertEqual(result[4],{'f.a':1,'f.b':1})
+    def test_reasons_only_from_winning_decision(self):
+        # Organizer clarification: strictest decision wins; reasons only from rules with that decision.
+        yes={'fact':'f.x','op':'eq','value':1}
+        rows=[rule(yes,'HOLD','ACCOUNT_TAKEOVER',id='a',priority=1),
+              rule(yes,'DECLINE','MULE_ACTIVITY',id='b',priority=2),
+              rule(yes,'APPROVE','NONE',id='c',priority=3),
+              rule(yes,'DECLINE','CARD_TESTING',id='d',priority=4),
+              rule(yes,'DECLINE','MULE_ACTIVITY',id='e',priority=5)]
+        result=run({'rules':rows,'default':{'decision':'APPROVE','reason':'NONE'}},SimpleNamespace(read=lambda _:1))
+        self.assertEqual(result[:3],('DECLINE',['MULE_ACTIVITY','CARD_TESTING'],['a','b','c','d','e']))
+        rows=[rule(yes,'APPROVE','NONE',id='a'),rule(yes,'HOLD','SOCIAL_ENGINEERING_SCAM',id='b',priority=2)]
+        result=run({'rules':rows,'default':{'decision':'APPROVE','reason':'NONE'}},SimpleNamespace(read=lambda _:1))
+        self.assertEqual(result[:3],('HOLD',['SOCIAL_ENGINEERING_SCAM'],['a','b']))
     def test_default_only_no_match(self):
         result=run({'rules':[rule({'any':[]},stop=True)],'default':{'decision':'HOLD','reason':'NONE'}},SimpleNamespace(read=lambda _:None))
         self.assertEqual(result[:3],('HOLD',['NONE'],[]))

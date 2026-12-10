@@ -27,9 +27,9 @@ No maximum session count, events per night, accounts, rules, rule-text size, int
 
 ## Open interpretations requiring organizer clarification
 
-1. Multiple matching rules: the supplied documents do not define decision precedence, reason deduplication, or whether reasons include non-winning decisions. Provisional implementation uses DECLINE > HOLD > APPROVE, unique reasons in evaluation order from all matches. Isolated in rules.run.
+1. Multiple matching rules — **resolved by organizer clarification (10 Dec)**: the strictest decision wins (DECLINE > HOLD > APPROVE), and reason_codes holds only the reasons of matched rules whose decision equals that winning decision (evaluation order, no repeats). Implemented in rules.run; regression test `test_reasons_only_from_winning_decision`.
 2. Gap timeout: config specifies 1500 ms but no timer algorithm. Provisional implementation starts on first higher-seq arrival and skips the missing contiguous prefix after that wait. Does not multiply wait per missing seq. Isolated in Session._drain.
-3. Duplicate equality uses canonical full JSON, key order ignored, arrays ordered; unknown fields participate in duplicate payload identity while not influencing bank logic. No explicit canonicalization rule is supplied.
+3. Duplicate equality — **confirmed by organizer clarification (10 Dec)**: a duplicate has the same session_id, seq and payload, except that received_at may differ. Identity is canonical JSON of the defined fields minus received_at (key order ignored).
 4. Integer fields require JSON integer tokens; booleans and fractional/float tokens are rejected. No coercion.
 5. No restart persistence requirement is supplied. In-memory state requires one process/replica, without restarts during nights.
 
