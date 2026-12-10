@@ -103,3 +103,20 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                     compiler.client = client
                     result = await compiler.compile(SOURCE)
                 self.assertEqual(result['rules'][0]['when']['value'], 10)
+
+
+class PartialFailureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_one_failed_rule_keeps_the_others(self):
+        two={**SOURCE,'rules':[SOURCE['rules'][0],{'id':'bad','priority':2,'enabled':True,'text':'BROKEN'}]}
+        def handler(request):
+            if 'BROKEN' in request.content.decode(): return httpx.Response(503,json={})
+            return httpx.Response(200,json={'stop_reason':'tool_use','content':[
+                {'type':'tool_use','name':'submit_translation','input':TRANSLATION}]})
+        with patch.dict(os.environ,{'ANTHROPIC_API_KEY':'k','GEMINI_API_KEY':'','GEMINI_API_KEYS':'','OPENAI_API_KEY':''}):
+            compiler=Compiler()
+        compiler.client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            result=await compiler.compile(two)
+            self.assertEqual([r['id'] for r in result['rules']],['r'])
+            self.assertEqual(result['failed'],[{'id':'bad','priority':2}])
+        finally: await compiler.close()

@@ -134,10 +134,21 @@ class Compiler:
         # desk repeats word for word in a later update (or another night) is a cache hit.
         deadline=time.monotonic()+DEADLINE_SECONDS
         translated=await asyncio.gather(*(self._rule(r,deadline) for r in enabled),return_exceptions=True)
+        # One rule failing must not throw away the rules that did translate: a 422 would leave the
+        # whole night on the default (or on stale rules). Failed rules are reported to the engine,
+        # which may substitute the previous ruleset's rule with the same id. Only a total failure raises.
+        failed=[]
         for rule,item in zip(enabled,translated):
             if isinstance(item,BaseException):
-                raise item if isinstance(item,CompilationFailed) else CompilationFailed(type(item).__name__)
+                log.warning('Rule %s not translated: %s',rule['id'],item)
+                failed.append({'id':rule['id'],'priority':rule['priority']})
+                continue
             result['rules'].append({**copy.deepcopy(item),'id':rule['id'],'priority':rule['priority'],'enabled':True})
+        if failed and not result['rules']:
+            error=CompilationFailed('All rules failed to translate')
+            error.failed=failed
+            raise error
+        if failed: result['failed']=failed
         return result
 
     async def _rule(self,rule,deadline):

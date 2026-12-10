@@ -318,6 +318,40 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         s=self.app.state.service.sessions['S'];s.rules['default']['decision']='HOLD'
         await self.post(event(3,'RULES_UPDATE',rules={'version':'fail','default':{'decision':'DECLINE','reason':'NONE'},'rules':[]}))
         self.assertEqual((await self.post(event(4))).json()['decision'],'HOLD')
+    async def test_failed_rule_reuses_previous_rule_with_same_id(self):
+        old=rule({'all':[]},'HOLD','ACCOUNT_TAKEOVER',id='keep')
+        class Partial(EmptyCompiler):
+            async def compile(self,source):
+                if source['version']=='partial':
+                    err=CompilationFailed('all failed');err.failed=[{'id':'keep','priority':7},{'id':'new','priority':8}];raise err
+                return copy.deepcopy(source)
+        self.app.state.service.compiler=Partial()
+        s0=start();s0['config']['rules']['rules']=[old]
+        await self.post(s0)
+        r=await self.post(event(2,'RULES_UPDATE',rules={'version':'partial','default':{'decision':'APPROVE','reason':'NONE'},'rules':[]}))
+        self.assertEqual(r.status_code,200)
+        s=self.app.state.service.sessions['S']
+        self.assertEqual([(x['id'],x['priority']) for x in s.rules['rules']],[('keep',7)])
+        self.assertEqual((await self.post(event(3))).json()['decision'],'HOLD')
+    async def test_gap_wait_starts_after_slow_compile(self):
+        # seq 3 compiles slowly; seq 5 arrives meanwhile; seq 4 arrives just after 3 is done.
+        # 4 must still be processed, not skipped as stale.
+        release=asyncio.Event()
+        class Slow(EmptyCompiler):
+            async def compile(self,source):
+                if source['version']=='slow': await release.wait()
+                return copy.deepcopy(source)
+        self.app.state.service.compiler=Slow()
+        await self.post(start(gap=300))
+        t3=asyncio.create_task(self.post(event(3,'RULES_UPDATE',rules={'version':'slow','default':{'decision':'APPROVE','reason':'NONE'},'rules':[]})))
+        await asyncio.sleep(0.01)
+        await self.post(event(2))
+        t5=asyncio.create_task(self.post(event(5,amount=1)))
+        await asyncio.sleep(0.5)  # longer than the gap timeout
+        release.set();await t3
+        r4=await self.post(event(4,amount=1))
+        self.assertEqual(r4.status_code,200)
+        self.assertEqual((await t5).json()['balance_after'],88)
     async def test_isolation_and_late_duplicate(self):
         await self.post(start());await self.post(start('T',balance=1000));r=await self.post(event(2))
         await self.post(event(3,'SESSION_END'));self.assertEqual((await self.post(event(2))).json(),r.json())

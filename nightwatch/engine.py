@@ -11,6 +11,8 @@ from .validation import IN,MONEY,Invalid,event_fields,validate_accounts,timestam
 
 log=logging.getLogger('nightwatch')
 
+MAX_WAIT_SECONDS=6.0  # PS 5.1: 8 s per request; leave margin for processing
+
 def ack(): return {'decision':'ACK','reason_codes':['NONE'],'matched_rules':[],'actions':[]}
 
 @dataclass
@@ -29,7 +31,7 @@ class Session:
         self.frozen=set();self.fraud_payees=set();self.holds={};self.capacity=defaultdict(int)
         self.history=History()
         self.rules={'version':config['rules']['version'],'default':config['rules']['default'],'rules':[]}
-        self.pending={};self.saved={};self.next_seq=1;self.changed=asyncio.Event();self.worker=None
+        self.pending={};self.saved={};self.next_seq=1;self.advanced_at=0.0;self.changed=asyncio.Event();self.worker=None
 
     async def deliver(self,event):
         validate_accounts(event,self.accounts)
@@ -66,14 +68,20 @@ class Session:
                 self.changed.clear()
                 # Assumption: wait once from first higher arrival; skip the missing
                 # contiguous prefix together so large gaps do not multiply timeout.
+                # The wait starts when this slot became the one blocking the night (not before:
+                # time spent compiling an earlier RULES_UPDATE must not eat the missing event's
+                # chance to arrive), capped so the oldest waiting request still answers in < 8 s.
                 first=min(p.arrival for p in self.pending.values())
-                remaining=first+self.config['gap_timeout_ms']/1000-asyncio.get_running_loop().time()
+                gap=self.config['gap_timeout_ms']/1000
+                until=min(max(first,self.advanced_at)+gap,first+max(gap,MAX_WAIT_SECONDS))
+                remaining=until-asyncio.get_running_loop().time()
                 if remaining>0:
                     try:
                         await asyncio.wait_for(self.changed.wait(),remaining)
                         continue
                     except TimeoutError: pass
                 self.next_seq=min(self.pending)
+                self.advanced_at=asyncio.get_running_loop().time()
             pending=self.pending[self.next_seq]
             try:
                 result=await self.process(pending.event,pending.translation)
@@ -84,21 +92,42 @@ class Session:
                 del self.pending[self.next_seq]
                 # Give the slot up rather than stall every later event of the night.
                 self.next_seq+=1
+                self.advanced_at=asyncio.get_running_loop().time()
                 continue
             self.saved[self.next_seq]=(pending.fingerprint,result)
             self.history.add(pending.event)
             del self.pending[self.next_seq]
             self.next_seq+=1
+            self.advanced_at=asyncio.get_running_loop().time()
             pending.future.set_result(result)
+
+    def _salvage(self,source,failed,compiled=()):
+        """Fill untranslatable rules from the live ruleset's rule with the same id (new priority).
+        Returns None when nothing at all is usable, so the caller answers the specified 422."""
+        previous={r['id']:r for r in self.rules['rules']}
+        rules=list(compiled)
+        for item in failed:
+            old=previous.get(item['id'])
+            if old is not None: rules.append({**old,'priority':item['priority'],'enabled':True})
+        if not rules: return None
+        return {'version':source['version'],'default':dict(source['default']),'rules':rules}
 
     async def process(self,event,translation=None):
         kind=event['type']
         if kind in {'SESSION_START','RULES_UPDATE'}:
             source=event['config']['rules'] if kind=='SESSION_START' else event['rules']
-            try: self.rules=await asyncio.shield(translation) if translation is not None else await self.compiler.compile(source)
+            try: compiled=await asyncio.shield(translation) if translation is not None else await self.compiler.compile(source)
             except CompilationFailed as exc:
-                log.warning('Rule compilation failed (%s)',str(exc))
-                return 422,{'error':'COMPILATION_FAILED'}
+                failed=getattr(exc,'failed',None)
+                salvaged=self._salvage(source,failed) if failed else None
+                if salvaged is None:
+                    log.warning('Rule compilation failed (%s)',str(exc))
+                    return 422,{'error':'COMPILATION_FAILED'}
+                self.rules=salvaged
+                return 200,ack()
+            if compiled.get('failed'):
+                compiled=self._salvage(source,compiled.pop('failed'),compiled['rules'])
+            self.rules=compiled
             return 200,ack()
         if kind=='ANALYST_VERDICT':
             ref=event['ref_seq'];prior=self.history.events.get(ref)

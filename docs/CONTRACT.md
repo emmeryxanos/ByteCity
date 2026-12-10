@@ -18,7 +18,7 @@ Sources: supplied Problem Statement (PS), Rule Language (RL), and Byte-City Rule
 | Strict JSON types; missing/null false except is_missing; not reverses false; NFC then lower-case contains; arbitrary integers | RL 1.3–1.5 pp4–6 | rules.py |
 | Every defined feature, correct key/type/window/filter/current inclusion; history includes declined/frozen/insufficient events, not invalid/duplicates/lost | RL 1.6 p6, table pp9–15 | facts.py |
 | English has free paraphrases and nesting depth <=5; unsupported meanings are missing | RL 1.7 pp7–8 | compiler.py; validate AST before use |
-| Failed start retains config/accounts/default with no rules; failed update retains old rules | RL 1.8 p9 | engine.py |
+| Failed start retains config/accounts/default with no rules; failed update retains old rules | RL 1.8 p9 | engine.py. Partial failure: rules that translated are kept, an untranslatable rule reuses the live rule with the same id; 422 only when nothing is usable |
 | Night 0: seven deliveries; wave sends seq4 before seq3 concurrently | PS 14 p16 and JSON | scripts/practice.py |
 
 ## Limits not supplied
@@ -28,7 +28,7 @@ No maximum session count, events per night, accounts, rules, rule-text size, int
 ## Open interpretations requiring organizer clarification
 
 1. Multiple matching rules — **resolved by organizer clarification (10 Dec)**: the strictest decision wins (DECLINE > HOLD > APPROVE), and reason_codes holds only the reasons of matched rules whose decision equals that winning decision (evaluation order, no repeats). Implemented in rules.run; regression test `test_reasons_only_from_winning_decision`.
-2. Gap timeout: config specifies 1500 ms but no timer algorithm. Provisional implementation starts on first higher-seq arrival and skips the missing contiguous prefix after that wait. Does not multiply wait per missing seq. Isolated in Session._drain.
+2. Gap timeout: config specifies 1500 ms but no timer algorithm. The wait for a missing seq starts at the later of (first higher-seq arrival, the moment that slot became the one blocking the night), so a slow RULES_UPDATE compile cannot use up a missing event's chance to arrive; it is capped at 6 s after the oldest waiting arrival to stay inside the 8 s request limit. The missing contiguous prefix is skipped together. Isolated in Session._drain.
 3. Duplicate equality — **confirmed by organizer clarification (10 Dec)**: a duplicate has the same session_id, seq and payload, except that received_at may differ. Identity is canonical JSON of the defined fields minus received_at (key order ignored).
 4. Integer fields require JSON integer tokens; booleans and fractional/float tokens are rejected. No coercion.
 5. No restart persistence requirement is supplied. In-memory state requires one process/replica, without restarts during nights.
