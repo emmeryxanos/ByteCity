@@ -1,0 +1,56 @@
+# DU_STSR — Night Watch
+
+Mission 01 HTTP API for Byte City, RUET CSE Fest 2K27. Built during the 10 December 2026 round.
+
+## Run
+
+Python 3.12. Install dependencies in a virtual environment:
+
+```sh
+python -m venv .venv
+# Windows: .venv\Scripts\Activate.ps1
+# Linux: . .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m uvicorn nightwatch.app:app --host 0.0.0.0 --port 8000 --workers 1
+```
+
+Set `GEMINI_API_KEY` securely in the runtime environment; never commit it. Optional `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. Only English rules, rule metadata and the official language definitions are sent to Gemini; banking events are evaluated locally.
+
+Endpoints: `GET /health` returns `{"status":"ok"}`; `POST /decide` accepts an event. No frontend or extra application endpoints.
+
+## Verify
+
+```sh
+python -m unittest discover -v
+python -m scripts.practice http://127.0.0.1:8000 --output evidence/practice-local.json
+python -m scripts.benchmark_compiler
+```
+
+The practice replay uses all seven official deliveries, including concurrent seq4-before-seq3 delivery. It compares status and all scored fields/types/order, requires an explanation, and ignores explanation wording because PS 8.2 says it is not scored.
+
+## Design and limits
+
+Python integers retain precision above 32/53 bits. FastAPI receives raw bodies; explicit parsing and validation avoid default 422 errors and coercion. The installed framework's default behavior and customized responses were exercised before selection. See `docs/CONTRACT.md` for exact contract references and unresolved interpretations.
+
+One asynchronous actor processes each session in seq order. It retains original payloads and responses, shares pending duplicate futures, and waits for missing sequences with a monotonic timer. Ledger changes and history insertion happen in that single actor. Separate sessions may wait/compile concurrently. Each account's available balance equals opening balance + credits - approved debits - open/captured reservations + released reservations. INTERNAL transfer credits occur only on approval/capture.
+
+History indexes use account, customer, card, device and payee keys. Features binary-search inclusive time windows and scan the matching events. For H retained events and F distinct facts, worst-case evaluation is O(F*H + R log R + C), with R enabled rules and C condition nodes, plus O(H + cached response/payload sizes + compiled rule sizes) memory per session. In practice windows and keys narrow scans. No official H/R/body/integer maxima are supplied. Benchmarks cannot certify an unpublished upper bound.
+
+English rules are compiled once per unique ruleset using Gemini, structurally validated, then evaluated deterministically. Translation correctness and API latency/quota remain material risks; successful practice translation does not prove unseen wording. Failed translation produces the specified 422 and preserves prior rules/default semantics. There is no heuristic fraud scoring or hard-coded practice response.
+
+No disk/database persistence is required by the supplied contract. Run **exactly one worker and one replica**. A restart loses sessions; do not restart during evaluation. Do not deploy with autoscaling across processes, development reload, or a host that shuts down an active session. Hosting is not yet selected or verified.
+
+## Submission
+
+Public URL, GitHub URL and deployed SHA are pending. The local implementation is not a submitted release. The user requires no source/deployment changes after 10 December 22:00 Asia/Dhaka and uptime through 14 December 22:00. Do not enable automatic deployments or mutable image tags after freeze. Repository visibility changes require the team leader's explicit authorization.
+
+## Credits and AI disclosure
+
+- Python standard library; FastAPI, Starlette, Uvicorn, Pydantic and HTTPX (versions pinned in requirements.txt).
+- Google Gemini 3.5 Flash-Lite for runtime English-to-rule translation; larger/older Gemini models were evaluated during development.
+- OpenAI Codex for implementation, document reading, test development and review. OpenAI API connectivity was probed; it is not used by the application.
+- pypdf for specification text extraction; pypdfium2 and Pillow for development-only PDF visual inspection.
+- Official Byte City problem statement, Rule Language, rulebook and Night 0 fixture supplied by the organizers.
+- Claude review has been requested via the team leader; add the review details here after it is actually used.
+
+Official framework references: https://fastapi.tiangolo.com/tutorial/handling-errors/ and https://starlette.dev/requests/. Installed FastAPI 0.162.2 / Starlette 1.10.0 source and executable probes were checked for version-specific behavior. Gemini API availability was verified against the configured account; older models listed by the API rejected generation requests.

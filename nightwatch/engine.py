@@ -1,0 +1,132 @@
+"""Atomic session ledger, history and per-sequence response cache."""
+import asyncio
+import json
+import logging
+from collections import defaultdict
+from dataclasses import dataclass
+from .compiler import CompilationFailed
+from .facts import Facts,History
+from .rules import run
+from .validation import IN,MONEY,Invalid,validate_accounts,timestamp
+
+log=logging.getLogger('nightwatch')
+
+def ack(): return {'decision':'ACK','reason_codes':['NONE'],'matched_rules':[],'actions':[]}
+
+@dataclass
+class Pending:
+    event:dict
+    fingerprint:str
+    future:asyncio.Future
+    arrival:float
+
+class Session:
+    def __init__(self,config,compiler):
+        self.config=config;self.compiler=compiler
+        self.accounts={a['account_id']:a for a in config['accounts']}
+        self.balances={a['account_id']:a['balance'] for a in config['accounts']}
+        self.frozen=set();self.fraud_payees=set();self.holds={};self.capacity=defaultdict(int)
+        self.history=History()
+        self.rules={'version':config['rules']['version'],'default':config['rules']['default'],'rules':[]}
+        self.pending={};self.saved={};self.next_seq=1;self.changed=asyncio.Event();self.worker=None
+
+    async def deliver(self,event):
+        validate_accounts(event,self.accounts)
+        seq=event['seq']
+        fingerprint=json.dumps(event,sort_keys=True,separators=(',',':'),ensure_ascii=False)
+        if seq in self.saved:
+            original,result=self.saved[seq]
+            if fingerprint!=original: raise Invalid('PAYLOAD_MISMATCH',409)
+            return result
+        if seq in self.pending:
+            pending=self.pending[seq]
+            if fingerprint!=pending.fingerprint: raise Invalid('PAYLOAD_MISMATCH',409)
+            return await asyncio.shield(pending.future)
+        if seq<self.next_seq: raise Invalid('STALE_SEQ',409)
+        loop=asyncio.get_running_loop()
+        pending=Pending(event,fingerprint,loop.create_future(),loop.time())
+        self.pending[seq]=pending
+        self.changed.set()
+        if self.worker is None or self.worker.done(): self.worker=asyncio.create_task(self._drain())
+        return await asyncio.shield(pending.future)
+
+    async def _drain(self):
+        # Single actor per session: no ledger await except ruleset compilation.
+        while self.pending:
+            if self.next_seq not in self.pending:
+                self.changed.clear()
+                # Assumption: wait once from first higher arrival; skip the missing
+                # contiguous prefix together so large gaps do not multiply timeout.
+                first=min(p.arrival for p in self.pending.values())
+                remaining=first+self.config['gap_timeout_ms']/1000-asyncio.get_running_loop().time()
+                if remaining>0:
+                    try:
+                        await asyncio.wait_for(self.changed.wait(),remaining)
+                        continue
+                    except TimeoutError: pass
+                self.next_seq=min(self.pending)
+            pending=self.pending[self.next_seq]
+            try:
+                result=await self.process(pending.event)
+            except Exception as exc:
+                log.exception('Unexpected engine failure at seq %s',self.next_seq)
+                # Fail closed at implementation boundary, never cache a fake success.
+                pending.future.set_exception(exc)
+                del self.pending[self.next_seq]
+                return
+            self.saved[self.next_seq]=(pending.fingerprint,result)
+            self.history.add(pending.event)
+            del self.pending[self.next_seq]
+            self.next_seq+=1
+            pending.future.set_result(result)
+
+    async def process(self,event):
+        kind=event['type']
+        if kind in {'SESSION_START','RULES_UPDATE'}:
+            source=event['config']['rules'] if kind=='SESSION_START' else event['rules']
+            try: self.rules=await self.compiler.compile(source)
+            except CompilationFailed as exc:
+                log.warning('Rule compilation failed (%s)',str(exc))
+                return 422,{'error':'COMPILATION_FAILED'}
+            return 200,ack()
+        if kind=='ANALYST_VERDICT':
+            ref=event['ref_seq'];prior=self.history.events.get(ref)
+            if prior and prior['type']=='TRANSFER' and event['verdict']=='FRAUD':
+                self.fraud_payees.add(prior['counterparty']['account_id'])
+            held=self.holds.pop(ref,None)
+            if held:
+                if event['verdict']=='FRAUD': self.balances[held['account_id']]+=held['amount']
+                elif held['type']=='TRANSFER' and held['rail']=='INTERNAL':
+                    self.balances[held['counterparty']['account_id']]+=held['amount']
+            return 200,ack()
+        if kind not in MONEY: return 200,ack()
+        account=event['account_id'];amount=event['amount']
+        response={'decision':'APPROVE','reason_codes':['NONE'],'matched_rules':[],'actions':[]}
+        if kind in IN: self.balances[account]+=amount
+        elif account in self.frozen: response.update(decision='DECLINE',reason_codes=['ACCOUNT_FROZEN'])
+        elif self.balances[account]<amount: response.update(decision='DECLINE',reason_codes=['INSUFFICIENT_FUNDS'])
+        else:
+            decision,reasons,matched,freeze,facts=run(self.rules,Facts(self,event))
+            hour=timestamp(event['ts']).replace(minute=0,second=0).isoformat()
+            if decision=='HOLD' and self.capacity[hour]>=self.config['hold_capacity_per_hour']:
+                decision='APPROVE';reasons=['HOLD_CAPACITY_EXCEEDED']
+            response.update(decision=decision,reason_codes=reasons,matched_rules=matched,facts=facts)
+            if decision=='DECLINE' and freeze:
+                self.frozen.add(account);response['actions']=[{'type':'FREEZE','account_id':account}]
+            if decision in {'APPROVE','HOLD'}:
+                self.balances[account]-=amount
+                if decision=='HOLD':
+                    self.capacity[hour]+=1;self.holds[event['seq']]=event
+                elif kind=='TRANSFER' and event['rail']=='INTERNAL': self.balances[event['counterparty']['account_id']]+=amount
+        response['balance_after']=self.balances[account]
+        response['explanation']=f"{response['decision']}: {', '.join(response['reason_codes'])}; matched rules: {', '.join(response['matched_rules']) or 'none'}."
+        return 200,response
+
+class Service:
+    def __init__(self,compiler): self.compiler=compiler;self.sessions={}
+    async def deliver(self,event):
+        sid=event['session_id']
+        if sid not in self.sessions:
+            if event['type']!='SESSION_START': raise Invalid('UNKNOWN_SESSION')
+            self.sessions[sid]=Session(event['config'],self.compiler)
+        return await self.sessions[sid].deliver(event)
